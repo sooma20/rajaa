@@ -1,0 +1,14 @@
+PASS v1 backup migration and correct defaults
+PASS inventory grouped by part and location
+PASS strict reverse sequence
+PASS proof mandatory and accepted safe image
+PASS completed inventory and report order
+PASS duplicate IDs and invalid status rejected
+PASS escaping and unsafe image rejection
+PASS new UI renders inventory and proof requirements
+PASS V3 migration, marker validation and video safety
+PASS QR label lookup finds only exact local identifier
+PASS offline QR renderer generates proper square and quiet zone
+PASS encrypted backup round trip, wrong password, tampering and short password rejection
+
+Browser: BLOCKED (net::ERR_BLOCKED_BY_ADMINISTRATOR on localhost; not a passing test).
