@@ -112,6 +112,19 @@ with TemporaryDirectory() as tmp:
             cloud(pa);pa.locator('#cloudConflict').select_option('remote')
             action(pa,'merge',key)
             assert set(names(pa))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
+            # Team UI uses a separate membership domain.
+            pa.locator('[data-nav=settings]').click()
+            pa.locator('[data-action=teams]').click()
+            pa.locator('#teamCreate').click()
+            pa.locator('#teamName').fill('فريق الصيانة')
+            pa.locator('dialog [type=submit]').click()
+            expect(pa.locator('dialog')).not_to_be_visible()
+            pa.locator('[data-action=teams]').click()
+            expect(pa.locator('#teamList')).to_contain_text('فريق الصيانة')
+            pa.locator('[data-team-op=open]').click()
+            expect(pa.locator('#teamMembers')).to_contain_text('browseruser')
+            expect(pa.locator('#teamInvite')).to_be_visible()
+            pa.locator('[data-close]').click()
             # API must not be cached by the PWA when offline.
             pa.wait_for_function('!!navigator.serviceWorker.controller',timeout=15000)
             a.set_offline(True)

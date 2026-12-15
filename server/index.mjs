@@ -26,6 +26,7 @@ export function createRajaaServer({dbPath='rajaa.sqlite',origin='http://localhos
  const publicOrigin=new URL(origin);if(publicOrigin.origin!==origin||!['https:','http:'].includes(publicOrigin.protocol)||publicOrigin.protocol==='http:'&&!['localhost','127.0.0.1','[::1]'].includes(publicOrigin.hostname))throw Error('PUBLIC_ORIGIN must be HTTPS or local loopback');
  const secure=publicOrigin.protocol==='https:',db=new DatabaseSync(dbPath);
  db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,password_hash TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires); CREATE TABLE IF NOT EXISTS snapshots(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,revision INTEGER NOT NULL,payload TEXT NOT NULL,updated TEXT NOT NULL); CREATE TABLE IF NOT EXISTS snapshot_history(user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,revision INTEGER NOT NULL,payload TEXT NOT NULL,updated TEXT NOT NULL,PRIMARY KEY(user_id,revision));');
+ db.exec("CREATE TABLE IF NOT EXISTS teams(id TEXT PRIMARY KEY,name TEXT NOT NULL,created TEXT NOT NULL); CREATE TABLE IF NOT EXISTS team_members(team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')),state TEXT NOT NULL CHECK(state IN ('pending','active')),PRIMARY KEY(team_id,user_id)); CREATE INDEX IF NOT EXISTS team_members_user ON team_members(user_id,state);");
  const attempts=new Map();let activeAuth=0;
  function rate(req){const now=Date.now(),key=req.socket.remoteAddress||'unknown';for(const [k,v] of attempts)if(v.until<=now)attempts.delete(k);const v=attempts.get(key)||{count:0,until:now+60000};if(v.count>=12||activeAuth>=4||(!attempts.has(key)&&attempts.size>=10000))fail(429,'rate_limited');v.count++;attempts.set(key,v)}
  function cookie(res,token,age){res.setHeader('Set-Cookie','rajaa_session='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(secure?'; Secure':''))}
@@ -71,6 +72,70 @@ export function createRajaaServer({dbPath='rajaa.sqlite',origin='http://localhos
      const revoked=db.prepare('DELETE FROM sessions WHERE user_id=? AND token_hash<>?').run(u.id,hash(token)).changes;
      return send(res,200,{revoked:Number(revoked)});
     }finally{activeAuth--}
+   }
+   if(path==='/api/teams'&&method==='GET'){
+    const u=user(req),items=db.prepare('SELECT t.id,t.name,t.created,m.role,m.state FROM teams t JOIN team_members m ON t.id=m.team_id WHERE m.user_id=? ORDER BY t.created DESC,t.id').all(u.id);
+    return send(res,200,{username:u.username,items});
+   }
+   if(path==='/api/teams'&&method==='POST'){
+    const u=user(req),v=await body(req);
+    if(session(req)?.id!==u.id)fail(401,'login_required');
+    if(v.expectedUsername!==u.username)fail(409,'account_changed');
+    const name=typeof v.name==='string'?v.name.trim():'';
+    if(!name||name.length>100)fail(400,'invalid_team');
+    const count=db.prepare("SELECT count(*) AS n FROM team_members WHERE user_id=? AND role='owner'").get(u.id).n;
+    if(count>=20)fail(409,'team_limit');
+    const id=randomBytes(16).toString('hex'),created=new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');try{db.prepare('INSERT INTO teams VALUES(?,?,?)').run(id,name,created);db.prepare("INSERT INTO team_members VALUES(?,?,'owner','active')").run(id,u.id);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
+    return send(res,201,{id,name,role:'owner',state:'active'});
+   }
+   const teamMatch=path.match(/^\/api\/teams\/([a-f0-9]{32})(?:\/(invite|accept|decline|role|remove|leave))?$/);
+   if(teamMatch){
+    const u=user(req),id=teamMatch[1],action=teamMatch[2],membership=()=>db.prepare('SELECT role,state FROM team_members WHERE team_id=? AND user_id=?').get(id,u.id);
+    const mine=membership();if(!mine)fail(404,'team_not_found');
+    if(!action&&method==='GET'){
+     if(mine.state!=='active')fail(403,'team_forbidden');
+     const team=db.prepare('SELECT id,name,created FROM teams WHERE id=?').get(id);
+     const members=db.prepare("SELECT u.username,m.role,m.state FROM team_members m JOIN users u ON u.id=m.user_id WHERE m.team_id=? AND (m.state='active' OR ?='owner') ORDER BY m.role,u.username").all(id,mine.role);
+     return send(res,200,{username:u.username,...team,role:mine.role,members});
+    }
+    if(action&&method==='POST'){
+     const v=await body(req);if(session(req)?.id!==u.id)fail(401,'login_required');
+     if(v.expectedUsername!==u.username)fail(409,'account_changed');
+     const now=membership();if(!now)fail(404,'team_not_found');
+     if(action==='accept'||action==='decline'){
+      if(now.state!=='pending')fail(409,'invalid_membership');
+      if(action==='accept')db.prepare("UPDATE team_members SET state='active' WHERE team_id=? AND user_id=? AND state='pending'").run(id,u.id);
+      else db.prepare('DELETE FROM team_members WHERE team_id=? AND user_id=?').run(id,u.id);
+      return send(res,200,{ok:true});
+     }
+     if(action==='leave'){
+      if(now.state!=='active'||now.role==='owner')fail(403,'team_forbidden');
+      db.prepare('DELETE FROM team_members WHERE team_id=? AND user_id=?').run(id,u.id);return send(res,200,{ok:true});
+     }
+     if(now.state!=='active'||now.role!=='owner')fail(403,'team_forbidden');
+     const username=typeof v.username==='string'?v.username.trim().toLowerCase():'';
+     if(!/^[a-z0-9][a-z0-9_.-]{2,39}$/.test(username))fail(400,'invalid_member');
+     const target=db.prepare('SELECT id FROM users WHERE username=?').get(username);if(!target)fail(404,'member_not_found');
+     const targetMember=db.prepare('SELECT role,state FROM team_members WHERE team_id=? AND user_id=?').get(id,target.id);
+     if(targetMember?.role==='owner')fail(403,'team_forbidden');
+     if(action==='invite'||action==='role'){
+      if(!['editor','viewer'].includes(v.role))fail(400,'invalid_member');
+     }
+     if(action==='invite'){
+      if(targetMember)fail(409,'member_exists');
+      if(db.prepare('SELECT count(*) AS n FROM team_members WHERE team_id=?').get(id).n>=50)fail(409,'team_limit');
+      db.prepare("INSERT INTO team_members VALUES(?,?,?,'pending')").run(id,target.id,v.role);
+     }else if(action==='role'){
+      if(!targetMember)fail(404,'member_not_found');
+      db.prepare('UPDATE team_members SET role=? WHERE team_id=? AND user_id=?').run(v.role,id,target.id);
+     }else if(action==='remove'){
+      if(!targetMember)fail(404,'member_not_found');
+      db.prepare('DELETE FROM team_members WHERE team_id=? AND user_id=?').run(id,target.id);
+     }
+     return send(res,200,{ok:true});
+    }
+    fail(405,'method_not_allowed');
    }
    if(path==='/api/snapshot/history'&&method==='GET'){
     const u=user(req),items=db.prepare('SELECT revision,updated FROM snapshot_history WHERE user_id=? ORDER BY revision DESC LIMIT ?').all(u.id,HISTORY_LIMIT);

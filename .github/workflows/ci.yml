@@ -13,7 +13,7 @@ jobs:
           node-version: '22'
       - run: node tests/core.cjs
       - name: Cloud API integration
-        run: node --test tests/cloud.test.mjs
+        run: node --test tests/cloud.test.mjs tests/teams.test.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
