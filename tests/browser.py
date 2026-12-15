@@ -52,6 +52,23 @@ with sync_playwright() as p:
     with tempfile.TemporaryDirectory() as t:
         f=Path(t)/'backup.json'; d.value.save_as(f); raw=json.loads(f.read_text()); assert len(raw['projects'])==2
         page.locator('[data-action=import]').click(); page.locator('#backup').set_input_files(str(f)); page.locator('[name=agree]').check(); page.locator('dialog [type=submit]').click(); expect(page.locator('[data-action=open]')).to_have_count(2)
+    print('Checking V3.1 combined filters, sorting and search',flush=True)
+    page.locator('[data-nav=projects]').first.click()
+    page.locator('#search').fill('اختبار برغي')
+    expect(page.locator('[data-action=open]')).to_have_count(2)
+    page.locator('#search').fill('غير موجود')
+    expect(page.locator('[data-action=open]')).to_have_count(0)
+    page.locator('[data-action=clearFilters]').click()
+    expect(page.locator('[data-action=open]')).to_have_count(2)
+    page.locator('[data-action=filter][data-filter=done]').click()
+    expect(page.locator('[data-action=open]')).to_have_count(0)
+    page.locator('[data-action=clearFilters]').click()
+    page.locator('#sortMode').select_option('oldest')
+    expect(page.locator('[data-action=open]').first).not_to_contain_text('نسخة')
+    page.locator('#sortMode').select_option('newest')
+    expect(page.locator('[data-action=open]').first).to_contain_text('نسخة')
+    page.locator('[data-nav=home]').click()
+    expect(page.locator('[data-action=lookup]')).to_be_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'horizontal overflow'
     # PWA offline reload after worker activation.
     print('Checking service worker registration and offline reload',flush=True)
