@@ -74,15 +74,45 @@ with TemporaryDirectory() as tmp:
             assert set(names(pa))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
             cloud(pb);action(pb,'merge',key)
             assert set(names(pb))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
+            # Divergent versions of the same project must stop by default.
+            cloud(pa);action(pa,'push',key);assert revision(pa)==3
+            cloud(pb);action(pb,'merge',key)
+            pb.locator('[data-nav=projects]').first.click()
+            pb.locator('[data-action=open]').filter(has_text='عملية الجهاز الأول').click()
+            pb.locator('[data-action=editProject]').click()
+            pb.locator('#pn').fill('عملية معدلة')
+            pb.locator('dialog [type=submit]').click()
+            expect(pb.locator('h1')).to_have_text('عملية معدلة')
+            cloud(pb);pb.locator('#cloudKey').fill(key)
+            pb.locator('dialog [name=confirm]').check()
+            pb.locator('dialog [type=submit]').click()
+            expect(pb.locator('#toast')).to_contain_text('يوجد تعارض')
+            assert revision(pb)==3
+            pb.locator('#cloudConflict').select_option('local')
+            pb.locator('dialog [type=submit]').click()
+            expect(pb.locator('dialog')).not_to_be_visible()
+            assert revision(pb)==4
+            cloud(pa);pa.locator('#cloudAction').select_option('merge')
+            pa.locator('#cloudConflict').select_option('remote')
+            action(pa,'merge',key)
+            assert set(names(pa))=={'عملية معدلة','عملية الجهاز الثاني'}
             # API must not be cached by the PWA when offline.
             pa.wait_for_function('!!navigator.serviceWorker.controller',timeout=15000)
             a.set_offline(True)
             assert pa.evaluate("async()=>{try{await fetch('/api/status',{cache:'no-store'});return false}catch{return true}}")
             a.set_offline(False)
+            cloud(pa);pa.locator('#cloudSessions').click()
+            pa.locator('#sessionPassword').fill(password)
+            pa.locator('dialog [type=submit]').click()
+            expect(pa.locator('dialog')).not_to_be_visible()
+            assert pb.evaluate("async()=> (await fetch('/api/snapshot')).status")==401
+            assert revision(pa)==4
+            assert set(names(pb))=={'عملية معدلة','عملية الجهاز الثاني'}
+            auth(pb,False)
             cloud(pb);pb.locator('#cloudLogout').click()
             expect(pb.locator('dialog')).not_to_be_visible()
             assert pb.evaluate("async()=> (await fetch('/api/snapshot')).status")==401
-            assert set(names(pb))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
+            assert set(names(pb))=={'عملية معدلة','عملية الجهاز الثاني'}
             browser.close()
             print('PASS: registration, login, encryption, wrong-key rejection, remote-only preservation, two-device merge, offline API exclusion, logout and local retention',flush=True)
     finally:

@@ -60,6 +60,18 @@ export function createRajaaServer({dbPath='rajaa.sqlite',origin='http://localhos
     }finally{activeAuth--}
    }
    if(path==='/api/logout'&&method==='POST'){const token=tokenOf(req);if(token)db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(token));cookie(res,'',0);return send(res,200,{ok:true})}
+   if(path==='/api/sessions/revoke-others'&&method==='POST'){
+    const u=user(req);rate(req);activeAuth++;
+    try{
+     const v=await body(req);if(v.expectedUsername!==u.username)fail(409,'account_changed');
+     const {password}=credentials({username:u.username,password:v.password});
+     const row=db.prepare('SELECT salt,password_hash FROM users WHERE id=?').get(u.id),token=tokenOf(req),key=await derive(password,row.salt,64);
+     if(!timingSafeEqual(key,Buffer.from(row.password_hash,'hex')))fail(401,'invalid_login');
+     if(session(req)?.id!==u.id)fail(401,'login_required');
+     const revoked=db.prepare('DELETE FROM sessions WHERE user_id=? AND token_hash<>?').run(u.id,hash(token)).changes;
+     return send(res,200,{revoked:Number(revoked)});
+    }finally{activeAuth--}
+   }
    if(path==='/api/snapshot'){
     const u=user(req);
     if(method==='GET'){const row=db.prepare('SELECT revision,payload,updated FROM snapshots WHERE user_id=?').get(u.id);return send(res,200,row?{username:u.username,revision:row.revision,payload:JSON.parse(row.payload),updated:row.updated}:{username:u.username,revision:0,payload:null,updated:null})}

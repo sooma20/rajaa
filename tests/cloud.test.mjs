@@ -34,6 +34,14 @@ test('cloud accounts, isolation, ciphertext, optimistic concurrency and revocati
   assert.equal((await request('snapshot','GET',undefined,aa.cookie)).body.revision,2);
   const logged=await request('login','POST',a,aa.cookie);assert.equal(logged.status,200);assert.notEqual(logged.cookie,aa.cookie);
   assert.equal((await request('snapshot','GET',undefined,aa.cookie)).status,401);
+  const other=await request('login','POST',a);assert.equal(other.status,200);
+  assert.equal((await request('sessions/revoke-others','POST',{expectedUsername:'bob',password:a.password},logged.cookie)).status,409);
+  assert.equal((await request('sessions/revoke-others','POST',{expectedUsername:'alice',password:'wrong-password-123'},logged.cookie)).status,401);
+  assert.equal((await request('snapshot','GET',undefined,other.cookie)).status,200);
+  const revoked=await request('sessions/revoke-others','POST',{expectedUsername:'alice',password:a.password},logged.cookie);assert.equal(revoked.status,200);assert.equal(revoked.body.revoked,1);
+  assert.equal((await request('snapshot','GET',undefined,other.cookie)).status,401);
+  assert.equal((await request('snapshot','GET',undefined,logged.cookie)).body.revision,2);
+  assert.equal((await request('snapshot','GET',undefined,bb.cookie)).status,200);
   assert.equal((await request('logout','POST',undefined,logged.cookie)).status,200);
   assert.equal((await request('snapshot','GET',undefined,logged.cookie)).status,401);
   assert.equal((await fetch(base+'/rajaa.sqlite')).status,404);

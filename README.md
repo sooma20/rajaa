@@ -43,3 +43,7 @@ Local development: `ALLOW_REGISTRATION=true node server/index.mjs` and open http
 - Before replacing a cloud snapshot, the browser verifies the existing encryption password. The upload preserves cloud-only projects; local copies explicitly win on shared IDs. This is not automatic conflict resolution and does not support synchronizing edits to existing projects by import.
 - The account identity is checked on snapshot reads and writes, and stale revisions remain rejected. Forms block accidental dismissal while submitting.
 - `python tests/cloud_browser.py` checks the real server in two isolated browser contexts, including wrong passwords, encrypted storage, merge, offline API exclusion and logout. Alpha 1 passed CI run 49479242987; Alpha 2 requires a new run.
+
+## V4.0 Alpha 3 — conflict policy and account sessions
+- Cloud push and import now stop by default when a shared project ID has different content. Explicitly choose local or cloud versions to proceed. Both sides' unique projects are preserved. This is a manual, snapshot-wide policy, not per-field or real-time synchronization; a local deletion does not delete a remote-only project.
+- Users can revoke all other sessions of their own account with current-password confirmation; the current session, local files and cloud snapshots are retained. Added API, core and two-context browser regression tests. Alpha 2 passed CI run 49486787928; Alpha 3 requires its own run.
