@@ -14,8 +14,9 @@ with sync_playwright() as p:
     if os.environ.get('CHROMIUM_PATH'): args['executable_path']=os.environ['CHROMIUM_PATH']
     browser=p.chromium.launch(**args)
     ctx=browser.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,accept_downloads=True)
-    page=ctx.new_page(); errors=[]; page.on('pageerror',lambda e:errors.append(str(e)))
+    page=ctx.new_page(); page.set_default_timeout(15000); page.set_default_navigation_timeout(15000); errors=[]; page.on('pageerror',lambda e:errors.append(str(e)))
     page.goto(url); expect(page.locator('[data-action=new]')).to_be_visible()
+    print('Checking creation and inventory',flush=True)
     # Create project and two steps, one requiring proof.
     page.locator('[data-action=new]').click(); page.locator('#pn').fill('اختبار جهاز'); page.locator('dialog [type=submit]').click()
     expect(page.locator('h1')).to_have_text('اختبار جهاز')
@@ -24,6 +25,7 @@ with sync_playwright() as p:
         if proof: page.locator('[name=verify]').check()
         page.locator('dialog [type=submit]').click(); expect(page.locator('dialog')).not_to_be_visible()
     expect(page.locator('.inventory-row')).to_contain_text('0 / 5')
+    print('Checking QR, markers and comparison',flush=True)
     # V3: label generation, photo pin, and comparison slider.
     page.locator('[data-action=editStep]').first.click()
     page.locator('#before').set_input_files(str(root/'icon-192.png')); page.locator('#after').set_input_files(str(root/'icon-512.png'))
@@ -34,6 +36,7 @@ with sync_playwright() as p:
     page.locator('[data-action=pins]').first.click(); page.locator('#pinName').fill('موصل A'); page.locator('#pinStage img').click(); expect(page.locator('.pin-dot')).to_have_count(1)
     page.locator('#pinSave').click(); expect(page.locator('dialog')).not_to_be_visible()
     page.locator('[data-action=compare]').first.click(); page.locator('#compareRange').fill('75'); assert '25%' in page.locator('#compareOverlay').evaluate('(x)=>x.style.clipPath'); page.locator('[data-close]').click()
+    print('Checking persistence and reverse sequence',flush=True)
     # Check persistence and strict reverse order.
     page.reload(); page.locator('[data-nav=projects]').first.click(); page.locator('[data-action=open]').first.click(); expect(page.locator('.inventory-row')).to_contain_text('0 / 5')
     page.locator('[data-action=start]').click(); page.locator('dialog [type=submit]').click(); expect(page.locator('.current h2')).to_have_text('استعادة ب'); expect(page.locator('[data-action=check]')).to_be_disabled()
@@ -42,6 +45,7 @@ with sync_playwright() as p:
     page.locator('[data-action=uncheck]').click(); expect(page.locator('.current h2')).to_have_text('استعادة أ'); expect(page.locator('.inventory-row')).to_contain_text('3 / 5')
     page.locator('[data-action=report]').click(); assert 'استعادة ب' in page.locator('#reportText').input_value(); page.locator('[data-close]').click()
     page.locator('[data-action=duplicate]').click(); expect(page.locator('h1')).to_contain_text('نسخة'); expect(page.locator('.inventory-row')).to_contain_text('0 / 5')
+    print('Checking backup export and merge',flush=True)
     # Export and merge backup: existing IDs should not duplicate.
     page.locator('[data-nav=settings]').click();
     with page.expect_download() as d: page.locator('[data-action=export]').click()
@@ -50,7 +54,10 @@ with sync_playwright() as p:
         page.locator('[data-action=import]').click(); page.locator('#backup').set_input_files(str(f)); page.locator('[name=agree]').check(); page.locator('dialog [type=submit]').click(); expect(page.locator('[data-action=open]')).to_have_count(2)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'horizontal overflow'
     # PWA offline reload after worker activation.
-    page.evaluate('navigator.serviceWorker.ready'); page.wait_for_function('!!navigator.serviceWorker.controller',timeout=10000); ctx.set_offline(True); page.reload(); expect(page.locator('[data-action=new]')).to_be_visible(); assert not errors, errors
+    print('Checking service worker registration and offline reload',flush=True)
+    page.wait_for_function("!!navigator.serviceWorker.controller && navigator.serviceWorker.controller.state === 'activated'",timeout=15000)
+    assert page.evaluate("navigator.serviceWorker.controller.scriptURL.endsWith('/sw.js')")
+    ctx.set_offline(True); page.reload(timeout=15000); expect(page.locator('[data-action=new]')).to_be_visible(); assert not errors, errors
     print('PASS: create, inventory, persistence, reverse order, proof gate, completion, undo, report, duplication, export/import merge, mobile width, offline reload')
     browser.close()
 server.shutdown()
