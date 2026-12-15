@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 
-const derive=promisify(scrypt), MAX=20*1024*1024, TTL=7*86400000;
+const derive=promisify(scrypt), MAX=20*1024*1024, TTL=7*86400000, HISTORY_LIMIT=5;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const staticFiles=new Map([['/','index.html'],['/index.html','index.html'],['/sw.js','sw.js'],['/manifest.webmanifest','manifest.webmanifest'],['/icon-192.png','icon-192.png'],['/icon-512.png','icon-512.png']]);
 const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',webmanifest:'application/manifest+json',png:'image/png'};
@@ -25,7 +25,7 @@ function envelope(v){return v&&v.format==='rajaa-aes-gcm-v1'&&typeof v.salt==='s
 export function createRajaaServer({dbPath='rajaa.sqlite',origin='http://localhost:8080',registration=false,root=resolve(fileURLToPath(new URL('..',import.meta.url)))}={}){
  const publicOrigin=new URL(origin);if(publicOrigin.origin!==origin||!['https:','http:'].includes(publicOrigin.protocol)||publicOrigin.protocol==='http:'&&!['localhost','127.0.0.1','[::1]'].includes(publicOrigin.hostname))throw Error('PUBLIC_ORIGIN must be HTTPS or local loopback');
  const secure=publicOrigin.protocol==='https:',db=new DatabaseSync(dbPath);
- db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,password_hash TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires); CREATE TABLE IF NOT EXISTS snapshots(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,revision INTEGER NOT NULL,payload TEXT NOT NULL,updated TEXT NOT NULL);');
+ db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,password_hash TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires); CREATE TABLE IF NOT EXISTS snapshots(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,revision INTEGER NOT NULL,payload TEXT NOT NULL,updated TEXT NOT NULL); CREATE TABLE IF NOT EXISTS snapshot_history(user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,revision INTEGER NOT NULL,payload TEXT NOT NULL,updated TEXT NOT NULL,PRIMARY KEY(user_id,revision));');
  const attempts=new Map();let activeAuth=0;
  function rate(req){const now=Date.now(),key=req.socket.remoteAddress||'unknown';for(const [k,v] of attempts)if(v.until<=now)attempts.delete(k);const v=attempts.get(key)||{count:0,until:now+60000};if(v.count>=12||activeAuth>=4||(!attempts.has(key)&&attempts.size>=10000))fail(429,'rate_limited');v.count++;attempts.set(key,v)}
  function cookie(res,token,age){res.setHeader('Set-Cookie','rajaa_session='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(secure?'; Secure':''))}
@@ -72,6 +72,15 @@ export function createRajaaServer({dbPath='rajaa.sqlite',origin='http://localhos
      return send(res,200,{revoked:Number(revoked)});
     }finally{activeAuth--}
    }
+   if(path==='/api/snapshot/history'&&method==='GET'){
+    const u=user(req),items=db.prepare('SELECT revision,updated FROM snapshot_history WHERE user_id=? ORDER BY revision DESC LIMIT ?').all(u.id,HISTORY_LIMIT);
+    return send(res,200,{username:u.username,items,limit:HISTORY_LIMIT})
+   }
+   if(/^\/api\/snapshot\/history\/[1-9][0-9]{0,14}$/.test(path)&&method==='GET'){
+    const u=user(req),revision=Number(path.split('/').at(-1)),row=db.prepare('SELECT revision,payload,updated FROM snapshot_history WHERE user_id=? AND revision=?').get(u.id,revision);
+    if(!row)fail(404,'history_not_found');
+    return send(res,200,{username:u.username,revision:row.revision,payload:JSON.parse(row.payload),updated:row.updated})
+   }
    if(path==='/api/snapshot'){
     const u=user(req);
     if(method==='GET'){const row=db.prepare('SELECT revision,payload,updated FROM snapshots WHERE user_id=?').get(u.id);return send(res,200,row?{username:u.username,revision:row.revision,payload:JSON.parse(row.payload),updated:row.updated}:{username:u.username,revision:0,payload:null,updated:null})}
@@ -81,8 +90,17 @@ export function createRajaaServer({dbPath='rajaa.sqlite',origin='http://localhos
      if(session(req)?.id!==u.id)fail(401,'login_required');
      if(v.expectedUsername!==u.username)fail(409,'account_changed');
      const now=new Date().toISOString(),payload=JSON.stringify({format:v.payload.format,salt:v.payload.salt,iv:v.payload.iv,ciphertext:v.payload.ciphertext});
-     const result=v.expectedRevision===0?db.prepare('INSERT INTO snapshots VALUES(?,1,?,?) ON CONFLICT(user_id) DO NOTHING').run(u.id,payload,now):db.prepare('UPDATE snapshots SET revision=revision+1,payload=?,updated=? WHERE user_id=? AND revision=?').run(payload,now,u.id,v.expectedRevision);
-     if(result.changes!==1)fail(409,'revision_conflict');
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      const current=db.prepare('SELECT revision,payload,updated FROM snapshots WHERE user_id=?').get(u.id);
+      if((current?.revision||0)!==v.expectedRevision)fail(409,'revision_conflict');
+      if(current){
+       db.prepare('INSERT INTO snapshot_history(user_id,revision,payload,updated) VALUES(?,?,?,?)').run(u.id,current.revision,current.payload,current.updated);
+       db.prepare('UPDATE snapshots SET revision=revision+1,payload=?,updated=? WHERE user_id=? AND revision=?').run(payload,now,u.id,v.expectedRevision);
+      }else db.prepare('INSERT INTO snapshots VALUES(?,1,?,?)').run(u.id,payload,now);
+      db.prepare('DELETE FROM snapshot_history WHERE user_id=? AND revision NOT IN (SELECT revision FROM snapshot_history WHERE user_id=? ORDER BY revision DESC LIMIT ?)').run(u.id,u.id,HISTORY_LIMIT);
+      db.exec('COMMIT')
+     }catch(e){db.exec('ROLLBACK');throw e}
      return send(res,200,{revision:v.expectedRevision+1,updated:now})
     }
    }

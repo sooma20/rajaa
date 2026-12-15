@@ -47,3 +47,6 @@ Local development: `ALLOW_REGISTRATION=true node server/index.mjs` and open http
 ## V4.0 Alpha 3 — conflict policy and account sessions
 - Cloud push and import now stop by default when a shared project ID has different content. Explicitly choose local or cloud versions to proceed. Both sides' unique projects are preserved. This is a manual, snapshot-wide policy, not per-field or real-time synchronization; a local deletion does not delete a remote-only project.
 - Users can revoke all other sessions of their own account with current-password confirmation; the current session, local files and cloud snapshots are retained. Added API, core and two-context browser regression tests. Alpha 2 passed CI run 49486787928; Alpha 3 requires its own run.
+
+## V4.0 Alpha 4 — encrypted revision history
+The server atomically archives the previous ciphertext on each successful revision update, retaining five previous versions per account. Existing installations migrate on startup. History starts at the next successful write. Failed or stale writes do not create history entries. Restore a selected version as a new revision after verifying both encryption envelopes with the same password. Local data is not changed; explicitly merge afterward. Added API and browser tests. Alpha 3 passed run 49487245935; Alpha 4 requires its own run. No production cloud deployment yet.

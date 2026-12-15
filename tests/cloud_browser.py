@@ -96,6 +96,22 @@ with TemporaryDirectory() as tmp:
             pa.locator('#cloudConflict').select_option('remote')
             action(pa,'merge',key)
             assert set(names(pa))=={'عملية معدلة','عملية الجهاز الثاني'}
+            # Restore an earlier encrypted snapshot as a new cloud revision.
+            cloud(pa);pa.locator('#cloudHistory').click()
+            pa.locator('#historyRevision').select_option('3')
+            pa.locator('#historyKey').fill('incorrect-key-123')
+            pa.locator('#historyConfirm').check()
+            pa.locator('dialog [type=submit]').click()
+            expect(pa.locator('#toast')).to_contain_text('كلمة المرور غير صحيحة')
+            assert revision(pa)==4
+            pa.locator('#historyKey').fill(key)
+            pa.locator('dialog [type=submit]').click()
+            expect(pa.locator('dialog')).not_to_be_visible()
+            assert revision(pa)==5
+            assert set(names(pa))=={'عملية معدلة','عملية الجهاز الثاني'}
+            cloud(pa);pa.locator('#cloudConflict').select_option('remote')
+            action(pa,'merge',key)
+            assert set(names(pa))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
             # API must not be cached by the PWA when offline.
             pa.wait_for_function('!!navigator.serviceWorker.controller',timeout=15000)
             a.set_offline(True)
@@ -106,7 +122,7 @@ with TemporaryDirectory() as tmp:
             pa.locator('dialog [type=submit]').click()
             expect(pa.locator('dialog')).not_to_be_visible()
             assert pb.evaluate("async()=> (await fetch('/api/snapshot')).status")==401
-            assert revision(pa)==4
+            assert revision(pa)==5
             assert set(names(pb))=={'عملية معدلة','عملية الجهاز الثاني'}
             auth(pb,False)
             cloud(pb);pb.locator('#cloudLogout').click()
