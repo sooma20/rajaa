@@ -22,3 +22,6 @@ jobs:
       - name: Browser smoke and offline test
         timeout-minutes: 3
         run: python -u tests/browser.py
+      - name: Cloud browser round trip
+        timeout-minutes: 3
+        run: python -u tests/cloud_browser.py

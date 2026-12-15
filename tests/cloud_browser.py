@@ -1,0 +1,91 @@
+"""Browser-level cloud round trip with isolated storage and real server."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os, subprocess, time, urllib.request, socket
+from playwright.sync_api import sync_playwright, expect
+root=Path(__file__).resolve().parents[1]
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1',0))
+    port=sock.getsockname()[1]
+origin=f'http://127.0.0.1:{port}'
+with TemporaryDirectory() as tmp:
+    env={**os.environ,'PORT':str(port),'HOST':'127.0.0.1','PUBLIC_ORIGIN':origin,'ALLOW_REGISTRATION':'true','DB_PATH':str(Path(tmp)/'cloud.sqlite')}
+    server=subprocess.Popen(['node','server/index.mjs'],cwd=root,env=env)
+    try:
+        for attempt in range(50):
+            try:
+                with urllib.request.urlopen(origin+'/api/status',timeout=1) as response:
+                    if response.status==200: break
+            except OSError: time.sleep(.2)
+        else: raise RuntimeError('Cloud server did not start')
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch()
+            a=browser.new_context(viewport={'width':390,'height':844})
+            b=browser.new_context(viewport={'width':390,'height':844})
+            pa,pb=a.new_page(),b.new_page()
+            password='test-login-password-123'
+            key='test-encryption-password-123'
+            def open_app(page):
+                page.set_default_timeout(15000)
+                page.goto(origin)
+                expect(page.locator('[data-action=new]')).to_be_visible()
+            def create(page,name):
+                page.locator('[data-nav=home]').click()
+                page.locator('[data-action=new]').click()
+                page.locator('#pn').fill(name)
+                page.locator('dialog [type=submit]').click()
+                expect(page.locator('h1')).to_have_text(name)
+            def cloud(page):
+                page.locator('[data-nav=settings]').click()
+                page.locator('[data-action=cloud]').click()
+            def auth(page,register):
+                cloud(page)
+                page.locator('#cloudUser').fill('browseruser')
+                page.locator('#cloudLoginPass').fill(password)
+                page.locator('#cloudMode').select_option('register' if register else 'login')
+                page.locator('dialog [type=submit]').click()
+                expect(page.locator('dialog')).not_to_be_visible()
+            def action(page,mode,secret,ok=True):
+                page.locator('#cloudAction').select_option(mode)
+                page.locator('#cloudKey').fill(secret)
+                page.locator('dialog [name=confirm]').check()
+                page.locator('dialog [type=submit]').click()
+                if ok: expect(page.locator('dialog')).not_to_be_visible()
+                else:
+                    expect(page.locator('#toast')).to_contain_text('كلمة المرور غير صحيحة')
+                    expect(page.locator('dialog')).to_be_visible()
+                    page.locator('[data-close]').click()
+            def revision(page):
+                return page.evaluate("async()=> (await (await fetch('/api/snapshot',{cache:'no-store'})).json()).revision")
+            def names(page):
+                page.locator('[data-nav=projects]').first.click()
+                return page.locator('.project strong').all_text_contents()
+            open_app(pa);create(pa,'عملية الجهاز الأول');auth(pa,True)
+            cloud(pa);expect(pa.locator('#cloudRevision')).to_have_text('0')
+            action(pa,'push',key);assert revision(pa)==1
+            raw=pa.evaluate("async()=>await (await fetch('/api/snapshot')).text()")
+            assert 'عملية الجهاز الأول' not in raw and key not in raw
+            open_app(pb);create(pb,'عملية الجهاز الثاني');auth(pb,False)
+            cloud(pb);expect(pb.locator('#cloudRevision')).to_have_text('1')
+            action(pb,'push','incorrect-key-123',False);assert revision(pb)==1
+            # Device B pushes its own project without losing A's remote-only project.
+            cloud(pb);action(pb,'push',key);assert revision(pb)==2
+            cloud(pa);action(pa,'merge',key)
+            assert set(names(pa))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
+            cloud(pb);action(pb,'merge',key)
+            assert set(names(pb))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
+            # API must not be cached by the PWA when offline.
+            pa.wait_for_function('!!navigator.serviceWorker.controller',timeout=15000)
+            a.set_offline(True)
+            assert pa.evaluate("async()=>{try{await fetch('/api/status',{cache:'no-store'});return false}catch{return true}}")
+            a.set_offline(False)
+            cloud(pb);pb.locator('#cloudLogout').click()
+            expect(pb.locator('dialog')).not_to_be_visible()
+            assert pb.evaluate("async()=> (await fetch('/api/snapshot')).status")==401
+            assert set(names(pb))=={'عملية الجهاز الأول','عملية الجهاز الثاني'}
+            browser.close()
+            print('PASS: registration, login, encryption, wrong-key rejection, remote-only preservation, two-device merge, offline API exclusion, logout and local retention',flush=True)
+    finally:
+        server.terminate()
+        try: server.wait(timeout=5)
+        except subprocess.TimeoutExpired: server.kill();server.wait()

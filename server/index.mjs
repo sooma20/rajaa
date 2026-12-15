@@ -62,11 +62,12 @@ export function createRajaaServer({dbPath='rajaa.sqlite',origin='http://localhos
    if(path==='/api/logout'&&method==='POST'){const token=tokenOf(req);if(token)db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hash(token));cookie(res,'',0);return send(res,200,{ok:true})}
    if(path==='/api/snapshot'){
     const u=user(req);
-    if(method==='GET'){const row=db.prepare('SELECT revision,payload,updated FROM snapshots WHERE user_id=?').get(u.id);return send(res,200,row?{revision:row.revision,payload:JSON.parse(row.payload),updated:row.updated}:{revision:0,payload:null,updated:null})}
+    if(method==='GET'){const row=db.prepare('SELECT revision,payload,updated FROM snapshots WHERE user_id=?').get(u.id);return send(res,200,row?{username:u.username,revision:row.revision,payload:JSON.parse(row.payload),updated:row.updated}:{username:u.username,revision:0,payload:null,updated:null})}
     if(method==='PUT'){
      const v=await body(req,MAX);if(!Number.isSafeInteger(v.expectedRevision)||v.expectedRevision<0||!envelope(v.payload))fail(400,'invalid_snapshot');
      // Recheck session after the potentially slow upload.
      if(session(req)?.id!==u.id)fail(401,'login_required');
+     if(v.expectedUsername!==u.username)fail(409,'account_changed');
      const now=new Date().toISOString(),payload=JSON.stringify({format:v.payload.format,salt:v.payload.salt,iv:v.payload.iv,ciphertext:v.payload.ciphertext});
      const result=v.expectedRevision===0?db.prepare('INSERT INTO snapshots VALUES(?,1,?,?) ON CONFLICT(user_id) DO NOTHING').run(u.id,payload,now):db.prepare('UPDATE snapshots SET revision=revision+1,payload=?,updated=? WHERE user_id=? AND revision=?').run(payload,now,u.id,v.expectedRevision);
      if(result.changes!==1)fail(409,'revision_conflict');
