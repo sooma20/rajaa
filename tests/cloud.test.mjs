@@ -1,0 +1,44 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createRajaaServer} from '../server/index.mjs';
+import {randomBytes} from 'node:crypto';
+test('cloud accounts, isolation, ciphertext, optimistic concurrency and revocation',async()=>{
+ const origin='http://localhost:8080',server=createRajaaServer({dbPath:':memory:',origin,registration:true});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const base='http://127.0.0.1:'+server.address().port;
+ async function request(path,method='GET',data,cookie,override=origin){
+  const r=await fetch(base+'/api/'+path,{method,headers:{...(method==='GET'?{}:{Origin:override,'Content-Type':'application/json'}),...(cookie?{Cookie:cookie}:{})},...(data?{body:JSON.stringify(data)}:{})});
+  return {status:r.status,body:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0],header:r.headers.get('set-cookie')}
+ }
+ try{
+  assert.equal((await request('snapshot')).status,401);
+  const a={username:'alice',password:'a-long-password-123'},b={username:'bob',password:'another-password-456'};
+  assert.equal((await request('register','POST',a,undefined,'https://evil.example')).status,403);
+  assert.equal((await request('register','POST',{...a,password:'short'})).status,400);
+  const aa=await request('register','POST',a),bb=await request('register','POST',b);
+  assert.equal(aa.status,201);assert.equal(bb.status,201);assert.match(aa.header,/HttpOnly/);assert.match(aa.header,/SameSite=Strict/);
+  assert.equal((await request('register','POST',a)).status,409);
+  assert.equal((await request('login','POST',{...a,password:'wrong-password-123'})).status,401);
+  assert.equal((await request('status','GET',undefined,aa.cookie)).body.username,'alice');
+  const payload={format:'rajaa-aes-gcm-v1',salt:randomBytes(16).toString('base64'),iv:randomBytes(12).toString('base64'),ciphertext:randomBytes(32).toString('base64')};
+  assert.equal((await request('snapshot','PUT',{expectedRevision:0,payload:{format:'plaintext'}},aa.cookie)).status,400);
+  assert.equal((await request('snapshot','PUT',{expectedRevision:0,payload},aa.cookie)).body.revision,1);
+  assert.deepEqual((await request('snapshot','GET',undefined,aa.cookie)).body.payload,payload);
+  assert.equal((await request('snapshot','GET',undefined,bb.cookie)).body.revision,0);
+  const concurrent=await Promise.all([request('snapshot','PUT',{expectedRevision:1,payload},aa.cookie),request('snapshot','PUT',{expectedRevision:1,payload},aa.cookie)]);
+  assert.deepEqual(concurrent.map(x=>x.status).sort(),[200,409]);
+  assert.equal((await request('snapshot','PUT',{expectedRevision:0,payload},aa.cookie)).status,409);
+  assert.equal((await request('snapshot','GET',undefined,aa.cookie)).body.revision,2);
+  const logged=await request('login','POST',a,aa.cookie);assert.equal(logged.status,200);assert.notEqual(logged.cookie,aa.cookie);
+  assert.equal((await request('snapshot','GET',undefined,aa.cookie)).status,401);
+  assert.equal((await request('logout','POST',undefined,logged.cookie)).status,200);
+  assert.equal((await request('snapshot','GET',undefined,logged.cookie)).status,401);
+  assert.equal((await fetch(base+'/rajaa.sqlite')).status,404);
+ }finally{await new Promise(r=>server.close(r))}
+});
+test('registration disabled by default and HTTPS configuration',async()=>{
+ assert.throws(()=>createRajaaServer({dbPath:':memory:',origin:'http://public.example'}));
+ const s=createRajaaServer({dbPath:':memory:',origin:'https://example.test'});
+ await new Promise(r=>s.listen(0,'127.0.0.1',r));
+ try{const r=await fetch('http://127.0.0.1:'+s.address().port+'/api/register',{method:'POST',headers:{Origin:'https://example.test','Content-Type':'application/json'},body:'{}'});assert.equal(r.status,403)}finally{await new Promise(r=>s.close(r))}
+});

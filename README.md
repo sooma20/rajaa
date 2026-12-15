@@ -33,3 +33,8 @@
 - دمج فلتر النوع والحالة، ترتيب حسب التاريخ أو الاسم أو الخطوات المتبقية، وعدّاد النتائج ومسح الفلاتر.
 - وصول مباشر للبحث برمز القطعة من الرئيسية، مع تحديث رقم الإصدار ومخزن PWA.
 - الأساس V3.0 اجتاز CI رقم 49478309934 بما فيه Chromium والعمل دون اتصال؛ الإصدار V3.1 يحتاج CI جديدًا.
+
+## V4.0 Alpha 1 — optional encrypted cloud vault
+The static application still works without an account. On a Node 22.13+ server, accounts can manually upload encrypted snapshots and merge missing projects. The server stores ciphertext, not the separate encryption password; writes use revision checks. Existing local projects are never overwritten by cloud import. This is an alpha, not a production security audit or automatic sync.
+
+Local development: `ALLOW_REGISTRATION=true node server/index.mjs` and open http://localhost:8080 (not 127.0.0.1 unless PUBLIC_ORIGIN is changed). `node --test tests/cloud.test.mjs` tests isolation, sessions, concurrent writes and registration. Set `DB_PATH` to a persistent private volume. For remote deployment, set `PUBLIC_ORIGIN` to the exact HTTPS origin, use a TLS reverse proxy, and enable registration only when onboarding. The process listens on loopback by default; configure HOST explicitly for a container. Do not expose the SQLite file or backups. The static GitHub Pages site has no cloud API. No real cloud deployment, team access, automated sync, or AI is included yet.
